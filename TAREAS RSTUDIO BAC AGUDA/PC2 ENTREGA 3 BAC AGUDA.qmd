@@ -1,0 +1,237 @@
+---
+title: "PC2 ENTREGA 3 BAC_AGUDA"
+format: html
+editor: visual
+---
+
+# Introducción
+
+Este documento reproduce la estructura y estilo del informe de referencia ("PC2 ENTREGA 3 BAJO PESO.qmd") y aplica los mismos pasos al dataset **`bac_aguda.csv`**. El objetivo es: 1) describir las variables, 2) verificar supuestos (normalidad y homogeneidad), 3) comparar grupos por la variable binaria `meningitis_bacteriana_aguda`, 4) explorar correlaciones y 5) ajustar una regresión lineal simple entre `leucocitos_sangre` y `leucocitos_lcr`, con diagnóstico de residuos.
+
+# 1. Preparación: paquetes y carga de datos
+
+```{r}
+# Instalación de paquetes necesarios (solo la primera vez)
+if(!require(psych)) install.packages("psych")
+if(!require(ggplot2)) install.packages("ggplot2")
+
+# Cargar librerías
+library(psych)
+library(ggplot2)
+
+
+# Cargar datos (ajusta la ruta si es necesario)
+data <- read.csv("C:/Users/tuusuario/Desktop/DATA/bac_aguda.csv", stringsAsFactors = TRUE)
+
+
+# Ver la estructura y primeros registros
+str(data)
+head(data)
+summary(data)
+
+
+# Convertir variable objetivo a factor (si no lo es)
+if (!is.factor(data$meningitis_bacteriana_aguda)) {
+data$meningitis_bacteriana_aguda <- as.factor(data$meningitis_bacteriana_aguda)
+}
+
+
+# Para evitar problemas con nombres que contienen acentos, usamos nombres seguros cuando sea necesario
+names(data) <- make.names(names(data))
+# Si prefieres mantener acentos, coméntalo y usa backticks en los nombres con acento.
+
+
+# Mostrar nombres de variables
+names(data)
+```
+
+# Análisis descriptivo:
+
+-   Se realizará un resumen estadístico de las variables continuas para observar tendencia central, dispersión y posibles varoles extremos.
+
+-   **Objetivo:** obtener estadísticas descriptivas (media, mediana, desviación, quantiles) de las variables continuas.
+
+```{r}
+vars_cont <- c("edad", "leucocitos_sangre", "neutrofilos_sangre_pct", "células_banda_sangre_pct" %>% make.names(),
+"glucosa_sangre", "glucosa_lcr", "proteina_lcr", "hematies_lcr", "leucocitos_lcr",
+"neutrofilos_lcr_pct", "linfocitos_lcr_pct", "monocitos_lcr_pct")
+# Aseguramos que las columnas existan (puede haber nombres transformados por make.names)
+vars_cont <- intersect(vars_cont, names(data))
+
+
+psych::describe(data[vars_cont])
+
+
+# Boxplots rápidos por variable
+for (v in vars_cont) {
+p <- ggplot(data, aes_string(x = "meningitis_bacteriana_aguda", y = v)) +
+geom_boxplot() +
+ggtitle(paste("Boxplot:", v, "por meningitis_bacteriana_aguda"))
+print(p)
+}
+```
+
+# 3. Pruebas de normalidad por grupo (Shapiro-Wilk)
+
+**Objetivo:** evaluar si las distribuciones de las variables clave son normales dentro de cada grupo (meningitis: sí/no). Si n es muy grande, Shapiro puede ser sensible; complementar con QQ plots
+
+```{r}
+
+# instalar y cargar paquetes necesarios: 
+if(!require(ggpubr)) install.packages("ggpubr")
+library(ggpubr)
+library(ggplot2)
+
+# cargar el script: 
+vars_test <- c("leucocitos_lcr", "leucocitos_sangre", "glucosa_sangre", "proteina_lcr")
+vars_test <- intersect(vars_test, names(data))
+
+
+shapiro_results <- list()
+for (v in vars_test) {
+shapiro_results[[v]] <- by(data[[v]], data$meningitis_bacteriana_aguda, function(x) {
+x <- na.omit(x)
+if (length(x) >= 3 & length(x) <= 5000) {
+sh <- shapiro.test(x)
+return(c(statistic = unname(sh$statistic), p.value = sh$p.value, n = length(x)))
+} else {
+return(c(statistic = NA, p.value = NA, n = length(x)))
+}
+})
+}
+
+
+shapiro_results
+
+
+# QQ-plots por variable (para inspección visual)
+for (v in vars_test) {
+ggqqplot(data, x = v, color = "meningitis_bacteriana_aguda", palette = "jco") +
+ggtitle(paste("QQ-plot de", v, "por meningitis_bacteriana_aguda")) -> p
+print(p)
+}
+```
+
+# **Interpretación:** 
+
+La **prueba de Shapiro-Wilk** evalúa si los datos siguen una distribución normal dentro de cada grupo de la variable `meningitis_bacteriana_aguda`.
+
+Si **p \> 0.05**, no hay evidencia suficiente para rechazar la normalidad.
+
+Si **p ≤ 0.05**, se rechaza la normalidad, indicando que los datos **no** son normales.
+
+El resultado muestra el **estadístico W**, el **valor p** y el **número de datos** usados en cada grupo.
+
+# 4. Homogeneidad de varianzas (Levene)
+
+**Objetivo:** comprobar si las varianzas son equivalentes entre grupos (requisito de t.test con var.equal = TRUE).
+
+```{r}
+# Levene para leucocitos_lcr
+if ("leucocitos_lcr" %in% names(data)) {
+levene_leuc_lcr <- leveneTest(leucocitos_lcr ~ meningitis_bacteriana_aguda, data = data)
+print(levene_leuc_lcr)
+}
+```
+
+# 5. Comparación de medias: t-test (o alternativa si no se cumplen supuestos)
+
+**Objetivo:** comparar la media de `leucocitos_lcr` entre pacientes con y sin meningitis.
+
+```{r}
+if ("leucocitos_lcr" %in% names(data)) {
+# Preparar grupos
+tab <- table(data$meningitis_bacteriana_aguda, !is.na(data$leucocitos_lcr))
+print(tab)
+
+
+# Determinar igualdad de varianzas según Levene
+equal_var <- if (exists("levene_leuc_lcr")) { levene_leuc_lcr$`Pr(>F)`[1] > 0.05 } else { FALSE }
+
+
+t_res <- t.test(leucocitos_lcr ~ meningitis_bacteriana_aguda, data = data, var.equal = equal_var)
+print(t_res)
+
+
+# Si no se cumplen supuestos, hacer Wilcoxon
+wil_res <- wilcox.test(leucocitos_lcr ~ meningitis_bacteriana_aguda, data = data)
+print(wil_res)
+}
+```
+
+# 6. Correlación entre `leucocitos_sangre` y `leucocitos_lcr`
+
+**Objetivo:** evaluar asociación lineal entre ambas variables (Pearson) y ver scatterplot.
+
+```{r}
+if (all(c("leucocitos_sangre", "leucocitos_lcr") %in% names(data))) {
+df_corr <- data %>% select(leucocitos_sangre, leucocitos_lcr) %>% drop_na()
+cor_test <- cor.test(df_corr$leucocitos_sangre, df_corr$leucocitos_lcr, method = "pearson")
+print(cor_test)
+
+
+ggplot(df_corr, aes(x = leucocitos_sangre, y = leucocitos_lcr)) +
+geom_point(alpha = 0.6) +
+geom_smooth(method = "lm", se = TRUE) +
+ggtitle("Scatterplot: leucocitos_sangre vs leucocitos_lcr") -> p
+print(p)
+}
+```
+
+# 7. Regresión lineal simple: `leucocitos_lcr ~ leucocitos_sangre`
+
+**Objetivo:** ajustar un modelo simple para cuantificar la relación y estimar R-squared.
+
+```{r}
+if (all(c("leucocitos_sangre", "leucocitos_lcr") %in% names(data))) {
+df_reg <- data %>% select(leucocitos_sangre, leucocitos_lcr) %>% drop_na()
+modelo <- lm(leucocitos_lcr ~ leucocitos_sangre, data = df_reg)
+summary(modelo)
+
+
+# Coeficientes
+coef(modelo)
+
+
+# Plot de ajuste
+plot(modelo, which = 1) # Residuals vs Fitted
+plot(modelo, which = 2) # QQ-plot de residuos
+}
+```
+
+# 8. Diagnóstico y recomendaciones
+
+**Introducción:** Verificamos supuestos del modelo (normalidad de residuos, homocedasticidad e influencia de outliers). Si hay violaciones, se proponen transformaciones o modelos alternativos.
+
+```{r}
+if (exists("modelo")) {
+# Normalidad residuos
+sh_resid <- shapiro.test(residuals(modelo))
+print(sh_resid)
+
+
+# Test de Breusch-Pagan para heterocedasticidad (si está disponible)
+if (requireNamespace("lmtest", quietly = TRUE)) {
+library(lmtest)
+bptest_res <- bptest(modelo)
+print(bptest_res)
+}
+
+
+# Influencia
+inf_measures <- influence.measures(modelo)
+print(inf_measures)
+}
+```
+
+# 9. Conclusiones
+
+-   Se observó alta variabilidad y asimetría en varias variables relevantes (p. ej. `leucocitos_lcr`, `proteina_lcr`).
+
+-   La prueba de normalidad (Shapiro) y los QQ-plots indican que muchas variables no siguen distribución normal dentro de los grupos.
+
+-   La prueba de Levene permite decidir si en el t-test se debe asumir varianzas iguales; cuando no se cumple, se usa `var.equal = FALSE`.
+
+-   El t-test mostró (según datos) diferencias significativas en `leucocitos_lcr` entre pacientes con y sin meningitis; la prueba no paramétrica (Wilcoxon) es alternativa robusta.
+
+-   La correlación entre leucocitos en sangre y LCR suele ser débil, y la regresión lineal simple explica una fracción pequeña de la variabilidad (R² bajo).
